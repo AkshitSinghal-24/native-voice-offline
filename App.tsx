@@ -9,9 +9,11 @@ import {
   Platform,
   Animated,
   Easing,
+  ScrollView,
 } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import Sound from 'react-native-nitro-sound';
+import VoiceActivityDetector, { AudioChunk } from './VoiceActivityDetector';
 
 const BG = '#0b0b0f';
 const CARD = '#15151c';
@@ -29,6 +31,12 @@ const App = () => {
   const [isRecording, setIsRecording] = useState(false);
   const [chunks, setChunks] = useState<string[]>([]);
   const [playingChunk, setPlayingChunk] = useState<string | null>(null);
+
+  // VAD state
+  const [isVADActive, setIsVADActive] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [vadChunks, setVadChunks] = useState<AudioChunk[]>([]);
+  const [vadStatus, setVadStatus] = useState('Idle');
 
   /** ------------------ WAVEFORM ------------------ */
   const bars = useRef(
@@ -139,89 +147,212 @@ const App = () => {
     }
   };
 
+  /** ------------------ VAD ------------------ */
+  const startVAD = async () => {
+    if (isVADActive) return;
+
+    const ok = await requestMicPermission();
+    if (!ok) return;
+
+    try {
+      await VoiceActivityDetector.start({
+        silenceThresholdMs: 500,
+        vadThreshold: 0.5,
+      });
+      setIsVADActive(true);
+      setVadStatus('Listening...');
+    } catch (error) {
+      console.error('Failed to start VAD:', error);
+      setVadStatus('Error');
+    }
+  };
+
+  const stopVAD = async () => {
+    if (!isVADActive) return;
+
+    try {
+      await VoiceActivityDetector.stop();
+      setIsVADActive(false);
+      setIsSpeaking(false);
+      setVadStatus('Idle');
+    } catch (error) {
+      console.error('Failed to stop VAD:', error);
+    }
+  };
+
   /** ------------------ LIFECYCLE ------------------ */
   useEffect(() => {
     requestMicPermission();
+
+    // VAD event listeners
+    const speechStartSub = VoiceActivityDetector.addSpeechStartListener(() => {
+      setIsSpeaking(true);
+      setVadStatus('Speaking...');
+    });
+
+    const speechEndSub = VoiceActivityDetector.addSpeechEndListener(() => {
+      setIsSpeaking(false);
+      setVadStatus('Listening...');
+    });
+
+    const audioChunkSub = VoiceActivityDetector.addAudioChunkListener(chunk => {
+      console.log(
+        `Received VAD chunk: ${chunk.durationMs}ms, ${chunk.sizeBytes} bytes`,
+      );
+      setVadChunks(prev => [...prev, chunk]);
+    });
+
+    const errorSub = VoiceActivityDetector.addErrorListener(error => {
+      console.error('VAD Error:', error.message);
+      setVadStatus('Error');
+    });
+
     return () => {
       Sound.stopPlayer?.();
+      VoiceActivityDetector.stop();
+      speechStartSub.remove();
+      speechEndSub.remove();
+      audioChunkSub.remove();
+      errorSub.remove();
     };
   }, []);
-
-  const statusText = isRecording ? 'Recording…' : 'Idle';
 
   /** ------------------ UI ------------------ */
   return (
     <SafeAreaProvider style={styles.safe}>
       <StatusBar barStyle="light-content" />
 
-      <View style={styles.container}>
-        <Text style={styles.title}>Voice Recorder</Text>
-        <Text
-          style={[styles.status, { color: isRecording ? DANGER : SUCCESS }]}
-        >
-          {statusText}
-        </Text>
+      <ScrollView style={styles.container}>
+        <Text style={styles.title}>Voice Recorder + VAD</Text>
 
-        {/* Waveform */}
-        <View style={styles.waveContainer}>
-          {bars.map((bar, i) => (
-            <Animated.View
-              key={i}
-              style={[
-                styles.waveBar,
-                { height: bar },
-                isRecording && styles.waveActive,
-              ]}
-            />
-          ))}
-        </View>
-
-        {/* Record Button */}
-        <TouchableOpacity
-          style={[
-            styles.recordButton,
-            isRecording ? styles.recording : styles.recordIdle,
-          ]}
-          onPress={isRecording ? stopRecording : startRecording}
-        >
-          <Text style={styles.recordText}>
-            {isRecording ? 'STOP' : 'RECORD'}
+        {/* ========== VAD SECTION ========== */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>🎙️ Voice Activity Detection</Text>
+          <Text
+            style={[styles.status, { color: isVADActive ? SUCCESS : MUTED }]}
+          >
+            {vadStatus}
           </Text>
-        </TouchableOpacity>
 
-        {/* Chunk Button */}
-        <TouchableOpacity
-          style={[styles.chunkButton, !isRecording && styles.disabled]}
-          disabled={!isRecording}
-          onPress={chunkRecording}
-        >
-          <Text style={styles.chunkText}>✂️ Add Chunk</Text>
-        </TouchableOpacity>
+          {/* VAD Indicator */}
+          <View style={styles.vadIndicator}>
+            <View style={[styles.vadDot, isSpeaking && styles.vadDotActive]} />
+            <Text style={styles.vadText}>
+              {isSpeaking ? 'Speech Detected' : 'Waiting for speech...'}
+            </Text>
+          </View>
 
-        {/* Chunk List */}
-        <View style={styles.chunkList}>
-          <Text style={styles.chunkTitle}>Recorded Chunks</Text>
+          {/* VAD Controls */}
+          <View style={styles.buttonRow}>
+            <TouchableOpacity
+              style={[styles.vadButton, isVADActive && styles.vadButtonActive]}
+              onPress={isVADActive ? stopVAD : startVAD}
+            >
+              <Text style={styles.vadButtonText}>
+                {isVADActive ? 'Stop VAD' : 'Start VAD'}
+              </Text>
+            </TouchableOpacity>
+          </View>
 
-          {chunks.length === 0 && (
-            <Text style={styles.emptyText}>Start recording and add chunks</Text>
-          )}
-
-          {chunks.map((chunk, index) => {
-            const active = playingChunk === chunk;
-
-            return (
-              <TouchableOpacity
-                key={chunk}
-                style={[styles.chunkItem, active && styles.chunkActive]}
-                onPress={() => toggleChunkPlayback(chunk)}
-              >
-                <Text style={styles.chunkLabel}>Chunk {index + 1}</Text>
-                <Text style={styles.chunkIcon}>{active ? '⏹' : '▶'}</Text>
-              </TouchableOpacity>
-            );
-          })}
+          {/* VAD Chunks */}
+          <View style={styles.chunkList}>
+            <Text style={styles.chunkTitle}>
+              VAD Chunks ({vadChunks.length})
+            </Text>
+            {vadChunks.length === 0 && (
+              <Text style={styles.emptyText}>
+                Start VAD and speak to see chunks
+              </Text>
+            )}
+            {vadChunks
+              .slice(-5)
+              .reverse()
+              .map((chunk, index) => (
+                <View key={index} style={styles.vadChunkItem}>
+                  <Text style={styles.vadChunkText}>
+                    Chunk {vadChunks.length - index}
+                  </Text>
+                  <Text style={styles.vadChunkMeta}>
+                    {chunk.durationMs}ms • {(chunk.sizeBytes / 1024).toFixed(1)}
+                    KB
+                  </Text>
+                </View>
+              ))}
+          </View>
         </View>
-      </View>
+
+        {/* ========== MANUAL RECORDING SECTION ========== */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>🎵 Manual Recording</Text>
+          <Text
+            style={[styles.status, { color: isRecording ? DANGER : SUCCESS }]}
+          >
+            {isRecording ? 'Recording…' : 'Idle'}
+          </Text>
+
+          {/* Waveform */}
+          <View style={styles.waveContainer}>
+            {bars.map((bar, i) => (
+              <Animated.View
+                key={i}
+                style={[
+                  styles.waveBar,
+                  { height: bar },
+                  isRecording && styles.waveActive,
+                ]}
+              />
+            ))}
+          </View>
+
+          {/* Record Button */}
+          <TouchableOpacity
+            style={[
+              styles.recordButton,
+              isRecording ? styles.recording : styles.recordIdle,
+            ]}
+            onPress={isRecording ? stopRecording : startRecording}
+          >
+            <Text style={styles.recordText}>
+              {isRecording ? 'STOP' : 'RECORD'}
+            </Text>
+          </TouchableOpacity>
+
+          {/* Chunk Button */}
+          <TouchableOpacity
+            style={[styles.chunkButton, !isRecording && styles.disabled]}
+            disabled={!isRecording}
+            onPress={chunkRecording}
+          >
+            <Text style={styles.chunkText}>✂️ Add Chunk</Text>
+          </TouchableOpacity>
+
+          {/* Chunk List */}
+          <View style={styles.chunkList}>
+            <Text style={styles.chunkTitle}>Recorded Chunks</Text>
+
+            {chunks.length === 0 && (
+              <Text style={styles.emptyText}>
+                Start recording and add chunks
+              </Text>
+            )}
+
+            {chunks.map((chunk, index) => {
+              const active = playingChunk === chunk;
+
+              return (
+                <TouchableOpacity
+                  key={chunk}
+                  style={[styles.chunkItem, active && styles.chunkActive]}
+                  onPress={() => toggleChunkPlayback(chunk)}
+                >
+                  <Text style={styles.chunkLabel}>Chunk {index + 1}</Text>
+                  <Text style={styles.chunkIcon}>{active ? '⏹' : '▶'}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      </ScrollView>
     </SafeAreaProvider>
   );
 };
@@ -241,12 +372,97 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontWeight: '700',
     textAlign: 'center',
+    marginBottom: 20,
+  },
+
+  section: {
+    marginBottom: 30,
+  },
+
+  sectionTitle: {
+    fontSize: 18,
+    color: '#fff',
+    fontWeight: '600',
+    marginBottom: 8,
   },
 
   status: {
     textAlign: 'center',
     marginVertical: 6,
     fontSize: 14,
+  },
+
+  // VAD styles
+  vadIndicator: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: CARD,
+    borderRadius: 14,
+    padding: 16,
+    marginVertical: 12,
+  },
+
+  vadDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#6b7280',
+    marginRight: 10,
+  },
+
+  vadDotActive: {
+    backgroundColor: SUCCESS,
+  },
+
+  vadText: {
+    color: '#fff',
+    fontSize: 15,
+  },
+
+  buttonRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+
+  vadButton: {
+    backgroundColor: PRIMARY,
+    paddingVertical: 14,
+    paddingHorizontal: 32,
+    borderRadius: 14,
+  },
+
+  vadButtonActive: {
+    backgroundColor: DANGER,
+  },
+
+  vadButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+
+  vadChunkItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    marginBottom: 6,
+    backgroundColor: '#1c1c25',
+  },
+
+  vadChunkText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+
+  vadChunkMeta: {
+    color: MUTED,
+    fontSize: 12,
   },
 
   waveContainer: {
