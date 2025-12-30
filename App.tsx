@@ -9,12 +9,13 @@ import {
   Platform,
   ScrollView,
   AppState,
+  ActivityIndicator,
+  SafeAreaView,
 } from 'react-native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
 import VoiceActivityDetector, { AudioChunk } from './VoiceActivityDetector';
-import { pcmToWav, formatDuration, formatSize } from './audioUtils';
-import { writeWavToTempFile } from './helper';
-import AudioPlayer from './AudioPlayer';
+import { formatDuration, formatSize } from './audioUtils';
+import TranscriptionService from './TranscriptionService';
+import { config, SUPPORTED_LANGUAGES } from './config';
 
 const BG = '#0b0b0f';
 const CARD = '#15151c';
@@ -30,9 +31,17 @@ const App = () => {
   // VAD state
   const [vadStatus, setVadStatus] = useState<VADStatus>('idle');
   const [vadChunks, setVadChunks] = useState<AudioChunk[]>([]);
-  const [playingChunkIndex, setPlayingChunkIndex] = useState<number | null>(
-    null,
+
+  // Transcription state
+  const [selectedLanguage, setSelectedLanguage] = useState(
+    config.DEFAULT_LANGUAGE,
   );
+  const [transcriptions, setTranscriptions] = useState<Map<number, string>>(
+    new Map(),
+  );
+  const [transcribing, setTranscribing] = useState<Set<number>>(new Set());
+  const [backendHealthy, setBackendHealthy] = useState<boolean | null>(null);
+  const [showLanguageSelector, setShowLanguageSelector] = useState(false);
 
   /** ------------------ PERMISSION ------------------ */
   const requestMicPermission = async () => {
@@ -77,51 +86,10 @@ const App = () => {
     }
   };
 
-  /** ------------------ CHUNK PLAYBACK ------------------ */
-  const playChunk = async (chunk: AudioChunk, index: number) => {
-    // Stop current playback
-    if (playingChunkIndex !== null) {
-      try {
-        await AudioPlayer.stop();
-      } catch (error) {
-        console.error('Failed to stop playback:', error);
-      }
-      setPlayingChunkIndex(null);
-    }
-
-    // If clicking the same chunk, just stop
-    if (playingChunkIndex === index) {
-      return;
-    }
-
-    try {
-      // Convert PCM to WAV
-      const wavBase64 = pcmToWav(chunk.pcmBase64, chunk.sampleRate);
-
-      // Write to temp file (required for native playback)
-      const filePath = await writeWavToTempFile(
-        wavBase64,
-        `vad_chunk_${Date.now()}.wav`,
-      );
-
-      console.log('Playing WAV file:', filePath);
-
-      // Play using native AudioPlayer
-      await AudioPlayer.play(filePath);
-      setPlayingChunkIndex(index);
-
-      // Reset playing state after chunk duration
-      setTimeout(() => {
-        setPlayingChunkIndex(null);
-      }, chunk.durationMs + 100);
-    } catch (error) {
-      console.error('Failed to play chunk:', error);
-      setPlayingChunkIndex(null);
-    }
-  };
-
   /** ------------------ LIFECYCLE ------------------ */
   useEffect(() => {
+    // Check backend health on mount
+    TranscriptionService.checkHealth().then(setBackendHealthy);
     requestMicPermission();
 
     // VAD event listeners
@@ -133,12 +101,49 @@ const App = () => {
       setVadStatus('listening');
     });
 
-    const audioChunkSub = VoiceActivityDetector.addAudioChunkListener(chunk => {
-      console.log(
-        `Received VAD chunk: ${chunk.durationMs}ms, ${chunk.sizeBytes} bytes`,
-      );
-      setVadChunks(prev => [...prev, chunk]);
-    });
+    const audioChunkSub = VoiceActivityDetector.addAudioChunkListener(
+      async chunk => {
+        console.log(
+          `Received VAD chunk: ${chunk.durationMs}ms, ${chunk.sizeBytes} bytes`,
+        );
+
+        // Add chunk to list and get its index atomically
+        let chunkIndex: number = 0;
+        setVadChunks(prev => {
+          chunkIndex = prev.length; // Get index from current state
+          console.log(`📍 Assigning chunk index: ${chunkIndex}`);
+          return [...prev, chunk];
+        });
+
+        // Automatically transcribe the chunk
+        console.log(`🔄 Starting transcription for chunk ${chunkIndex}`);
+        setTranscribing(prev => new Set(prev).add(chunkIndex!));
+        try {
+          const text = await TranscriptionService.transcribe(
+            chunk,
+            selectedLanguage,
+            config.DEFAULT_DECODING_STRATEGY,
+          );
+          console.log(`✅ Transcription ${chunkIndex} complete: "${text}"`);
+          setTranscriptions(prev => new Map(prev).set(chunkIndex!, text));
+        } catch (error) {
+          console.error(`❌ Transcription ${chunkIndex} failed:`, error);
+          // Store error message as transcription
+          setTranscriptions(prev =>
+            new Map(prev).set(
+              chunkIndex!,
+              `❌ Transcription failed: ${(error as Error).message}`,
+            ),
+          );
+        } finally {
+          setTranscribing(prev => {
+            const newSet = new Set(prev);
+            newSet.delete(chunkIndex!);
+            return newSet;
+          });
+        }
+      },
+    );
 
     const errorSub = VoiceActivityDetector.addErrorListener(error => {
       console.error('VAD Error:', error.message);
@@ -159,7 +164,6 @@ const App = () => {
 
     return () => {
       VoiceActivityDetector.stop();
-      AudioPlayer.stop();
       speechStartSub.remove();
       speechEndSub.remove();
       audioChunkSub.remove();
@@ -204,7 +208,7 @@ const App = () => {
 
   /** ------------------ UI ------------------ */
   return (
-    <SafeAreaProvider style={styles.safe}>
+    <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="light-content" />
 
       <ScrollView style={styles.container}>
@@ -269,6 +273,92 @@ const App = () => {
           </Text>
         </View>
 
+        {/* Language Selector */}
+        <View style={styles.settingsCard}>
+          <View style={styles.settingRow}>
+            <View style={styles.settingInfo}>
+              <Text style={styles.settingLabel}>Language</Text>
+              <Text style={styles.settingValue}>
+                {SUPPORTED_LANGUAGES.find(l => l.code === selectedLanguage)
+                  ?.name || 'Hindi'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.changeButton}
+              onPress={() => setShowLanguageSelector(!showLanguageSelector)}
+            >
+              <Text style={styles.changeButtonText}>
+                {showLanguageSelector ? '▲' : '▼'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {showLanguageSelector && (
+            <ScrollView
+              style={styles.languagePicker}
+              nestedScrollEnabled={true}
+            >
+              {SUPPORTED_LANGUAGES.map(lang => (
+                <TouchableOpacity
+                  key={lang.code}
+                  style={[
+                    styles.languageOption,
+                    selectedLanguage === lang.code &&
+                      styles.languageOptionSelected,
+                  ]}
+                  onPress={() => {
+                    setSelectedLanguage(lang.code);
+                    setShowLanguageSelector(false);
+                  }}
+                >
+                  <Text style={styles.languageName}>{lang.name}</Text>
+                  <Text style={styles.languageNative}>{lang.nativeName}</Text>
+                  {selectedLanguage === lang.code && (
+                    <Text style={styles.languageCheck}>✓</Text>
+                  )}
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          )}
+        </View>
+
+        {/* Backend Status */}
+        <View style={styles.backendStatusCard}>
+          <Text style={styles.backendStatusLabel}>Backend Status</Text>
+          <View style={styles.backendStatusRow}>
+            <View
+              style={[
+                styles.backendStatusDot,
+                {
+                  backgroundColor:
+                    backendHealthy === null
+                      ? WARNING
+                      : backendHealthy
+                      ? SUCCESS
+                      : DANGER,
+                },
+              ]}
+            />
+            <Text style={styles.backendStatusText}>
+              {backendHealthy === null
+                ? 'Checking...'
+                : backendHealthy
+                ? `Connected to ${config.BACKEND_URL}`
+                : 'Disconnected - Check if backend is running'}
+            </Text>
+          </View>
+          {backendHealthy === false && (
+            <TouchableOpacity
+              style={styles.retryButton}
+              onPress={() =>
+                TranscriptionService.checkHealth().then(setBackendHealthy)
+              }
+            >
+              <Text style={styles.retryButtonText}>⟳ Retry</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
         {/* Chunk List */}
         <View style={styles.chunkSection}>
           <View style={styles.chunkHeader}>
@@ -277,7 +367,11 @@ const App = () => {
             </Text>
             {vadChunks.length > 0 && (
               <TouchableOpacity
-                onPress={() => setVadChunks([])}
+                onPress={() => {
+                  setVadChunks([]);
+                  setTranscriptions(new Map());
+                  setTranscribing(new Set());
+                }}
                 style={styles.clearButton}
               >
                 <Text style={styles.clearButtonText}>Clear</Text>
@@ -296,31 +390,65 @@ const App = () => {
           )}
 
           {vadChunks.map((chunk, index) => {
-            const isPlaying = playingChunkIndex === index;
+            const transcription = transcriptions.get(index);
+            const isTranscribing = transcribing.has(index);
+
             return (
-              <TouchableOpacity
+              <View
                 key={index}
-                style={[styles.chunkItem, isPlaying && styles.chunkItemPlaying]}
-                onPress={() => playChunk(chunk, index)}
+                style={[styles.chunkItem && styles.chunkItemPlaying]}
               >
-                <View style={styles.chunkInfo}>
-                  <Text style={styles.chunkNumber}>Chunk {index + 1}</Text>
-                  <Text style={styles.chunkMeta}>
-                    {formatDuration(chunk.durationMs)} •{' '}
-                    {formatSize(chunk.sizeBytes)}
-                  </Text>
+                {/* Chunk Header with Play Button */}
+                <View style={styles.chunkHeader}>
+                  <View style={styles.chunkInfo}>
+                    <Text style={styles.chunkNumber}>Chunk {index + 1}</Text>
+                    <Text style={styles.chunkMeta}>
+                      {formatDuration(chunk.durationMs)} •{' '}
+                      {formatSize(chunk.sizeBytes)}
+                    </Text>
+                    {isTranscribing && (
+                      <View style={styles.transcriptionBox}>
+                        <View style={styles.transcriptionHeader}>
+                          <ActivityIndicator size="small" color={PRIMARY} />
+                          <Text style={styles.transcriptionHeaderText}>
+                            Transcribing...
+                          </Text>
+                        </View>
+                      </View>
+                    )}
+                  </View>
+
+                  {!isTranscribing && transcription && (
+                    <View
+                      style={[
+                        styles.transcriptionBox,
+                        transcription.startsWith('❌') &&
+                          styles.transcriptionBoxError,
+                      ]}
+                    >
+                      <Text style={styles.transcriptionLabel}>
+                        📝 Transcription
+                      </Text>
+                      <Text
+                        style={[
+                          styles.transcriptionText,
+                          transcription.startsWith('❌') &&
+                            styles.transcriptionError,
+                        ]}
+                      >
+                        {transcription}
+                      </Text>
+                    </View>
+                  )}
                 </View>
-                <View style={styles.chunkPlayButton}>
-                  <Text style={styles.chunkPlayIcon}>
-                    {isPlaying ? '⏹' : '▶'}
-                  </Text>
-                </View>
-              </TouchableOpacity>
+
+                {/* Transcription Display */}
+              </View>
             );
           })}
         </View>
       </ScrollView>
-    </SafeAreaProvider>
+    </SafeAreaView>
   );
 };
 
@@ -328,6 +456,8 @@ const styles = StyleSheet.create({
   safe: {
     flex: 1,
     backgroundColor: BG,
+    marginBottom: 20,
+    marginTop: 20,
   },
 
   container: {
@@ -465,7 +595,7 @@ const styles = StyleSheet.create({
   },
 
   chunkHeader: {
-    flexDirection: 'row',
+    flexDirection: 'column',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
@@ -533,6 +663,10 @@ const styles = StyleSheet.create({
 
   chunkInfo: {
     flex: 1,
+    flexDirection: 'row',
+    width: '100%',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
 
   chunkNumber: {
@@ -559,6 +693,204 @@ const styles = StyleSheet.create({
   chunkPlayIcon: {
     color: '#fff',
     fontSize: 16,
+  },
+
+  // Settings Card (Language Selector)
+  settingsCard: {
+    backgroundColor: CARD,
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 16,
+  },
+
+  settingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+
+  settingInfo: {
+    flex: 1,
+  },
+
+  settingLabel: {
+    fontSize: 12,
+    color: MUTED,
+    marginBottom: 4,
+  },
+
+  settingValue: {
+    fontSize: 16,
+    color: '#fff',
+    fontWeight: '600',
+  },
+
+  changeButton: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#1c1c25',
+    borderRadius: 8,
+  },
+
+  changeButtonText: {
+    color: PRIMARY,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+
+  languagePicker: {
+    maxHeight: 200,
+    marginTop: 12,
+  },
+
+  languageOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    backgroundColor: '#1c1c25',
+    borderRadius: 8,
+    marginBottom: 8,
+  },
+
+  languageOptionSelected: {
+    backgroundColor: '#252535',
+    borderWidth: 1,
+    borderColor: PRIMARY,
+  },
+
+  languageName: {
+    flex: 1,
+    fontSize: 15,
+    color: '#fff',
+    fontWeight: '600',
+  },
+
+  languageNative: {
+    fontSize: 14,
+    color: MUTED,
+    marginRight: 8,
+  },
+
+  languageCheck: {
+    fontSize: 18,
+    color: SUCCESS,
+  },
+
+  // Backend Status Card
+  backendStatusCard: {
+    backgroundColor: CARD,
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 16,
+  },
+
+  backendStatusLabel: {
+    fontSize: 12,
+    color: MUTED,
+    marginBottom: 8,
+  },
+
+  backendStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+
+  backendStatusDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    marginRight: 10,
+  },
+
+  backendStatusText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#fff',
+  },
+
+  retryButton: {
+    marginTop: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: '#1c1c25',
+    borderRadius: 8,
+    alignSelf: 'flex-start',
+  },
+
+  retryButtonText: {
+    fontSize: 13,
+    color: PRIMARY,
+    fontWeight: '600',
+  },
+
+  // Chunk Item Updates
+  chunkMain: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+
+  // Play Button
+  playButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: PRIMARY,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 12,
+  },
+
+  playButtonActive: {
+    backgroundColor: DANGER,
+  },
+
+  playButtonText: {
+    fontSize: 20,
+  },
+
+  // Transcription Display
+  transcriptionBox: {
+    marginTop: 12,
+    padding: 16,
+    backgroundColor: '#1c1c25',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2a2a35',
+  },
+
+  transcriptionBoxError: {
+    borderColor: DANGER,
+    backgroundColor: '#2a1a1a',
+  },
+
+  transcriptionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+
+  transcriptionHeaderText: {
+    fontSize: 14,
+    color: MUTED,
+    marginLeft: 8,
+  },
+
+  transcriptionLabel: {
+    fontSize: 12,
+    color: MUTED,
+    marginBottom: 8,
+    fontWeight: '600',
+  },
+
+  transcriptionText: {
+    fontSize: 16,
+    color: '#fff',
+    lineHeight: 24,
+  },
+
+  transcriptionError: {
+    color: DANGER,
   },
 });
 
