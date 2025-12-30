@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -42,6 +42,15 @@ const App = () => {
   const [transcribing, setTranscribing] = useState<Set<number>>(new Set());
   const [backendHealthy, setBackendHealthy] = useState<boolean | null>(null);
   const [showLanguageSelector, setShowLanguageSelector] = useState(false);
+
+  // Use ref to get current language value in callbacks (avoids stale closure)
+  const selectedLanguageRef = useRef(selectedLanguage);
+
+  // Update ref when language changes
+  useEffect(() => {
+    selectedLanguageRef.current = selectedLanguage;
+    console.log(`🔄 Language ref updated to: ${selectedLanguage}`);
+  }, [selectedLanguage]);
 
   /** ------------------ PERMISSION ------------------ */
   const requestMicPermission = async () => {
@@ -117,11 +126,13 @@ const App = () => {
 
         // Automatically transcribe the chunk
         console.log(`🔄 Starting transcription for chunk ${chunkIndex}`);
+        const currentLanguage = selectedLanguageRef.current;
+        console.log(`📍 Selected language (from ref): ${currentLanguage}`);
         setTranscribing(prev => new Set(prev).add(chunkIndex!));
         try {
           const text = await TranscriptionService.transcribe(
             chunk,
-            selectedLanguage,
+            currentLanguage, // Use ref value, not state
             config.DEFAULT_DECODING_STRATEGY,
           );
           console.log(`✅ Transcription ${chunkIndex} complete: "${text}"`);
@@ -307,6 +318,9 @@ const App = () => {
                       styles.languageOptionSelected,
                   ]}
                   onPress={() => {
+                    console.log(
+                      `🌍 Language changed to: ${lang.code} (${lang.name})`,
+                    );
                     setSelectedLanguage(lang.code);
                     setShowLanguageSelector(false);
                   }}
