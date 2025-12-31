@@ -119,4 +119,9 @@ dependencies {
 
     // Silero VAD for voice activity detection (from JitPack)
     implementation 'com.github.gkonovalov.android-vad:silero:2.0.10'
+    
+    // ONNX Runtime for translation models
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.17.0'
+    
+    // SentencePiece tokenization (Implemented in Kotlin)
 }

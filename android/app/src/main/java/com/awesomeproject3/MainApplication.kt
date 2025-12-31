@@ -20,6 +20,7 @@ class MainApplication : Application(), ReactApplication {
               // add(MyReactNativePackage())
               add(VoiceActivityDetectorPackage())
               add(AudioPlayerPackage())
+              add(TranslationPackage())
             }
 
         override fun getJSMainModuleName(): String = "index"

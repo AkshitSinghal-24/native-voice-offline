@@ -1,0 +1,74 @@
+{
+  "bos_token": "<s>",
+  "eos_token": "</s>",
+  "unk_token": "<unk>",
+  "pad_token": "<pad>",
+  "bos_token_id": 0,
+  "eos_token_id": 2,
+  "unk_token_id": 3,
+  "pad_token_id": 1,
+  "target_lang": "eng_Latn",
+  "target_lang_id": 4,
+  "source_languages": {
+    "hin": {
+      "name": "Hindi",
+      "token": "hin_Deva",
+      "token_id": 8
+    },
+    "mar": {
+      "name": "Marathi",
+      "token": "mar_Deva",
+      "token_id": 18
+    },
+    "tam": {
+      "name": "Tamil",
+      "token": "tam_Taml",
+      "token_id": 16
+    },
+    "tel": {
+      "name": "Telugu",
+      "token": "tel_Telu",
+      "token_id": 15
+    },
+    "ben": {
+      "name": "Bengali",
+      "token": "ben_Beng",
+      "token_id": 10
+    },
+    "guj": {
+      "name": "Gujarati",
+      "token": "guj_Gujr",
+      "token_id": 17
+    },
+    "kan": {
+      "name": "Kannada",
+      "token": "kan_Knda",
+      "token_id": 14
+    },
+    "mal": {
+      "name": "Malayalam",
+      "token": "mal_Mlym",
+      "token_id": 13
+    },
+    "ori": {
+      "name": "Odia",
+      "token": "ory_Orya",
+      "token_id": 48
+    },
+    "pan": {
+      "name": "Punjabi",
+      "token": "pan_Guru",
+      "token_id": 30
+    },
+    "asm": {
+      "name": "Assamese",
+      "token": "asm_Beng",
+      "token_id": 222
+    },
+    "san": {
+      "name": "Sanskrit",
+      "token": "san_Deva",
+      "token_id": 1692
+    }
+  }
+}

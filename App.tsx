@@ -16,6 +16,7 @@ import VoiceActivityDetector, { AudioChunk } from './VoiceActivityDetector';
 import { formatDuration, formatSize } from './audioUtils';
 import TranscriptionService from './TranscriptionService';
 import { config, SUPPORTED_LANGUAGES } from './config';
+import TranslationDemo from './TranslationDemo';
 
 const BG = '#0b0b0f';
 const CARD = '#15151c';
@@ -221,6 +222,7 @@ const App = () => {
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="light-content" />
+      <TranslationDemo />
 
       <ScrollView style={styles.container}>
         {/* Header */}
