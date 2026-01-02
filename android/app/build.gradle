@@ -85,6 +85,12 @@ android {
         versionCode 1
         versionName "1.0"
     }
+    
+    // Prevent compression of ONNX models to allow memory-mapped loading
+    aaptOptions {
+        noCompress "onnx"
+    }
+    
     signingConfigs {
         debug {
             storeFile file('debug.keystore')

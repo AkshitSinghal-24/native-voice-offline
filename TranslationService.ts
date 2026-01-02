@@ -22,6 +22,7 @@ export type SupportedLanguage =
  */
 interface ITranslationModule {
   translateText(text: string, sourceLang: SupportedLanguage): Promise<string>;
+  transcribeOffline(base64Pcm: string, language: string): Promise<string>;
   getSupportedLanguages(): Promise<SupportedLanguage[]>;
   warmup(): Promise<void>;
 }
@@ -89,6 +90,34 @@ export class TranslationService {
       console.error('Translation error:', error);
       throw new Error(
         `Translation failed: ${
+          error instanceof Error ? error.message : 'Unknown error'
+        }`,
+      );
+    }
+  }
+
+  /**
+   * Transcribe offline audio (ASR)
+   *
+   * @param base64Pcm Base64 encoded 16-bit PCM audio (16kHz, Mono)
+   * @param language Language code (hin, tam, etc.)
+   * @returns Transcribed text
+   */
+  async transcribeOffline(
+    base64Pcm: string,
+    language: SupportedLanguage | string,
+  ): Promise<string> {
+    try {
+      console.log(`Transcribing offline audio (${language})...`);
+      const result = await this.nativeModule.transcribeOffline(
+        base64Pcm,
+        language,
+      );
+      return result;
+    } catch (error) {
+      console.error('Offline transcription error:', error);
+      throw new Error(
+        `Transcription failed: ${
           error instanceof Error ? error.message : 'Unknown error'
         }`,
       );

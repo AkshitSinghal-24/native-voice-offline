@@ -3,16 +3,20 @@ package com.awesomeproject3
 import android.util.Log
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import android.util.Base64
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.exp
 
 /**
  * Translation Module for React Native
  * 
- * Exposes IndicTrans2 translation functionality to React Native.
- * Implements greedy decoding for Indic→English translation.
+ * Exposes IndicTrans2 translation functionality and Offline ASR to React Native.
+ * Implements greedy decoding for Indic→English translation and ASR transcription.
  * 
  * Usage from JavaScript:
  *   const result = await TranslationModule.translateText("नमस्ते", "hin");
+ *   const text = await TranslationModule.transcribeOffline(base64Pcm, "hin");
  */
 class TranslationModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -25,7 +29,9 @@ class TranslationModule(reactContext: ReactApplicationContext) :
     
     private var tokenizer: IndicTransTokenizer? = null
     private var inferenceEngine: OnnxInferenceEngine? = null
+    private var asrModel: IndicASRModel? = null
     private var isInitialized = false
+    private var isASRInitialized = false
     
     override fun getName(): String = MODULE_NAME
     
@@ -60,7 +66,77 @@ class TranslationModule(reactContext: ReactApplicationContext) :
             }
         }
     }
+
+    /**
+     * Initialize ASR model separately (lazy initialization) due to memory usage
+     */
+    private fun ensureASRInitialized() {
+        if (isASRInitialized) return
+        
+        synchronized(this) {
+            if (isASRInitialized) return
+            
+            try {
+                Log.i(TAG, "Initializing Offline ASR system...")
+                val startTime = System.currentTimeMillis()
+                
+                asrModel = IndicASRModel(reactApplicationContext)
+            // Note: IndicASRModel uses lazy initialization on first transcribe() call
+                
+                isASRInitialized = true
+                
+                val duration = System.currentTimeMillis() - startTime
+                Log.i(TAG, "ASR system initialized in ${duration}ms")
+                
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to initialize ASR system", e)
+                throw RuntimeException("ASR initialization failed: ${e.message}")
+            }
+        }
+    }
     
+    /**
+     * Translate text from Indic language to English
+     *
+     * @param text Input text in Indic script
+     * @param sourceLang Source language code (hin, tam, tel, etc.)
+     * @param promise Promise to resolve with translated text or reject with error
+     */
+    @ReactMethod
+    fun transcribeOffline(base64Pcm: String, language: String, promise: Promise) {
+        try {
+            Log.i(TAG, "Transcribing offline audio (Lang: $language)...")
+            val startTime = System.currentTimeMillis()
+            
+            // Lazy init ASR
+            ensureASRInitialized()
+            
+            val model = this.asrModel ?: throw IllegalStateException("ASR Model not initialized")
+            
+            // 1. Convert Base64 (16-bit PCM) to FloatArray (-1.0 to 1.0)
+            val audioBytes = Base64.decode(base64Pcm, Base64.NO_WRAP)
+            val shortBuffer = ByteBuffer.wrap(audioBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val samples = FloatArray(shortBuffer.remaining())
+            for (i in 0 until shortBuffer.remaining()) {
+                samples[i] = shortBuffer.get(i) / 32768.0f
+            }
+            
+            Log.d(TAG, "Audio samples: ${samples.size} (Duration: ~${samples.size / 16000f}s)")
+            
+            // 2. Transcribe
+            val transcription = model.transcribe(samples, language)
+            
+            val duration = System.currentTimeMillis() - startTime
+            Log.i(TAG, "Offline transcription completed in ${duration}ms: '$transcription'")
+            
+            promise.resolve(transcription)
+            
+        } catch (e: Exception) {
+            Log.e(TAG, "Offline transcription failed", e)
+            promise.reject("ASR_ERROR", "Offline transcription failed: ${e.message}")
+        }
+    }
+
     /**
      * Translate text from Indic language to English
      *
