@@ -30,7 +30,8 @@ Since we cannot easily use the C++ SentencePiece library on Android without comp
 
 1. **Vocabulary Loading**: Loads `dict.SRC.json` (Source mapping) and `dict.TGT.json` (Target mapping).
 2. **Encoding Strategy**:
-   - Splits text into words.
+   - **Script Unification**: Automatically maps characters from Indic scripts (Kannada, Tamil, Telugu, etc.) to Devanagari using Unicode offsets (e.g. `char - 0x380` for Kannada). This is required because the distilled model uses a unified Devanagari vocabulary to efficiently support 22+ languages.
+   - Splits unified text into words.
    - Prepend `\u2581` (SentencePiece space marker) to each word.
    - Checks if the word exists in the vocabulary.
    - **Fallback**: If the full word isn't found, it uses a greedy maximum match strategy to decompose the word into subwords (prefixes) available in the vocabulary.

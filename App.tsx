@@ -15,6 +15,7 @@ import {
 import VoiceActivityDetector, { AudioChunk } from './VoiceActivityDetector';
 import { formatDuration, formatSize } from './audioUtils';
 import TranscriptionService from './TranscriptionService';
+import TranslationService, { SupportedLanguage } from './TranslationService';
 import { config, SUPPORTED_LANGUAGES } from './config';
 import TranslationDemo from './TranslationDemo';
 
@@ -25,6 +26,23 @@ const DANGER = '#ef4444';
 const SUCCESS = '#22c55e';
 const MUTED = '#9ca3af';
 const WARNING = '#f59e0b';
+
+// Map config language codes (ISO 639-1) to TranslationService codes (IndicTrans2)
+const LANGUAGE_MAPPING: Record<string, SupportedLanguage> = {
+  hi: 'hin',
+  mr: 'mar',
+  ta: 'tam',
+  te: 'tel',
+  bn: 'ben',
+  gu: 'guj',
+  kn: 'kan',
+  or: 'ori',
+  pa: 'pan',
+  ml: 'mal',
+  as: 'asm',
+  sa: 'san',
+  // ur: 'urd', // Uncomment if/when Urdu is supported in TranslationService
+};
 
 type VADStatus = 'idle' | 'listening' | 'speaking';
 
@@ -41,11 +59,21 @@ const App = () => {
     new Map(),
   );
   const [transcribing, setTranscribing] = useState<Set<number>>(new Set());
+
+  // Translation state
+  const [translations, setTranslations] = useState<Map<number, string>>(
+    new Map(),
+  );
+  const [translating, setTranslating] = useState<Set<number>>(new Set());
+
   const [backendHealthy, setBackendHealthy] = useState<boolean | null>(null);
   const [showLanguageSelector, setShowLanguageSelector] = useState(false);
 
   // Use ref to get current language value in callbacks (avoids stale closure)
   const selectedLanguageRef = useRef(selectedLanguage);
+
+  // Track chunk index reliably
+  const chunkCounter = useRef(0);
 
   // Update ref when language changes
   useEffect(() => {
@@ -100,6 +128,10 @@ const App = () => {
   useEffect(() => {
     // Check backend health on mount
     TranscriptionService.checkHealth().then(setBackendHealthy);
+    // Warmup translation system
+    TranslationService.warmup().catch(err =>
+      console.warn('Translation warmup failed:', err),
+    );
     requestMicPermission();
 
     // VAD event listeners
@@ -117,27 +149,64 @@ const App = () => {
           `Received VAD chunk: ${chunk.durationMs}ms, ${chunk.sizeBytes} bytes`,
         );
 
-        // Add chunk to list and get its index atomically
-        let chunkIndex: number = 0;
-        setVadChunks(prev => {
-          chunkIndex = prev.length; // Get index from current state
-          console.log(`📍 Assigning chunk index: ${chunkIndex}`);
-          return [...prev, chunk];
-        });
+        // Add chunk to list
+        const chunkIndex = chunkCounter.current;
+        chunkCounter.current += 1;
+
+        setVadChunks(prev => [...prev, chunk]);
+        console.log(`📍 Processing chunk index: ${chunkIndex}`);
 
         // Automatically transcribe the chunk
         console.log(`🔄 Starting transcription for chunk ${chunkIndex}`);
         const currentLanguage = selectedLanguageRef.current;
-        console.log(`📍 Selected language (from ref): ${currentLanguage}`);
-        setTranscribing(prev => new Set(prev).add(chunkIndex!));
+        setTranscribing(prev => new Set(prev).add(chunkIndex));
         try {
+          // 1. Transcribe audio
           const text = await TranscriptionService.transcribe(
             chunk,
-            currentLanguage, // Use ref value, not state
+            currentLanguage,
             config.DEFAULT_DECODING_STRATEGY,
           );
           console.log(`✅ Transcription ${chunkIndex} complete: "${text}"`);
           setTranscriptions(prev => new Map(prev).set(chunkIndex!, text));
+
+          // 2. Translate text (if language is supported)
+          const indicLang = LANGUAGE_MAPPING[currentLanguage];
+          if (indicLang && text && !text.startsWith('❌')) {
+            console.log(
+              `🔄 Translating chunk ${chunkIndex} from ${indicLang}...`,
+            );
+            setTranslating(prev => new Set(prev).add(chunkIndex!));
+
+            try {
+              const translated = await TranslationService.translate(
+                text,
+                indicLang,
+              );
+              console.log(
+                `✅ Translation ${chunkIndex} complete: "${translated}"`,
+              );
+              setTranslations(prev =>
+                new Map(prev).set(chunkIndex!, translated),
+              );
+            } catch (trError) {
+              console.error(`❌ Translation ${chunkIndex} failed:`, trError);
+              setTranslations(prev =>
+                new Map(prev).set(
+                  chunkIndex!,
+                  `Translation failed: ${
+                    trError instanceof Error ? trError.message : 'Unknown'
+                  }`,
+                ),
+              );
+            } finally {
+              setTranslating(prev => {
+                const newSet = new Set(prev);
+                newSet.delete(chunkIndex!);
+                return newSet;
+              });
+            }
+          }
         } catch (error) {
           console.error(`❌ Transcription ${chunkIndex} failed:`, error);
           // Store error message as transcription
@@ -385,8 +454,12 @@ const App = () => {
               <TouchableOpacity
                 onPress={() => {
                   setVadChunks([]);
+                  setVadChunks([]);
                   setTranscriptions(new Map());
+                  setTranslations(new Map());
                   setTranscribing(new Set());
+                  setTranslating(new Set());
+                  chunkCounter.current = 0;
                 }}
                 style={styles.clearButton}
               >
@@ -410,11 +483,7 @@ const App = () => {
             const isTranscribing = transcribing.has(index);
 
             return (
-              <View
-                key={index}
-                style={[styles.chunkItem && styles.chunkItemPlaying]}
-              >
-                {/* Chunk Header with Play Button */}
+              <View key={index} style={styles.chunkItem}>
                 <View style={styles.chunkHeader}>
                   <View style={styles.chunkInfo}>
                     <Text style={styles.chunkNumber}>Chunk {index + 1}</Text>
@@ -435,30 +504,54 @@ const App = () => {
                   </View>
 
                   {!isTranscribing && transcription && (
-                    <View
-                      style={[
-                        styles.transcriptionBox,
-                        transcription.startsWith('❌') &&
-                          styles.transcriptionBoxError,
-                      ]}
-                    >
-                      <Text style={styles.transcriptionLabel}>
-                        📝 Transcription
-                      </Text>
-                      <Text
+                    <View style={styles.transcriptionContainer}>
+                      <View
                         style={[
-                          styles.transcriptionText,
+                          styles.transcriptionBox,
                           transcription.startsWith('❌') &&
-                            styles.transcriptionError,
+                            styles.transcriptionBoxError,
                         ]}
                       >
-                        {transcription}
-                      </Text>
+                        <Text style={styles.transcriptionLabel}>
+                          📝 Transcription
+                        </Text>
+                        <Text
+                          style={[
+                            styles.transcriptionText,
+                            transcription.startsWith('❌') &&
+                              styles.transcriptionError,
+                          ]}
+                        >
+                          {transcription}
+                        </Text>
+                      </View>
+
+                      {(translations.has(index) || translating.has(index)) && (
+                        <View style={styles.translationBox}>
+                          <Text style={styles.translationLabel}>
+                            🌐 English Translation
+                          </Text>
+                          {translating.has(index) ? (
+                            <View style={styles.row}>
+                              <ActivityIndicator
+                                size="small"
+                                color={PRIMARY}
+                                style={{ marginRight: 8 }}
+                              />
+                              <Text style={styles.metaText}>
+                                Translating...
+                              </Text>
+                            </View>
+                          ) : (
+                            <Text style={styles.translationText}>
+                              {translations.get(index)}
+                            </Text>
+                          )}
+                        </View>
+                      )}
                     </View>
                   )}
                 </View>
-
-                {/* Transcription Display */}
               </View>
             );
           })}
@@ -907,6 +1000,43 @@ const styles = StyleSheet.create({
 
   transcriptionError: {
     color: DANGER,
+  },
+
+  // Translation Display
+  transcriptionContainer: {
+    marginTop: 12,
+    gap: 12,
+  },
+
+  translationBox: {
+    padding: 16,
+    backgroundColor: '#1c1c25',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: PRIMARY, // Highlight with primary color
+  },
+
+  translationLabel: {
+    fontSize: 12,
+    color: PRIMARY,
+    marginBottom: 8,
+    fontWeight: '600',
+  },
+
+  translationText: {
+    fontSize: 16,
+    color: '#fff',
+    lineHeight: 24,
+  },
+
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+
+  metaText: {
+    color: MUTED,
+    fontSize: 14,
   },
 });
 

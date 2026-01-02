@@ -158,8 +158,12 @@ class IndicTransTokenizer(private val context: Context) {
         // IndicTrans2 requires [src, tgt, text...]
         tokens.add(targetLangTokenId)
         
+        // Unified Script: Convert Indic scripts to Devanagari
+        // The distilled model shares vocabulary across scripts via Devanagari mapping
+        val unifiedText = unifyScript(text)
+        
         // Simple tokenization: split by spaces
-        val words = text.trim().split(Regex("\\s+"))
+        val words = unifiedText.trim().split(Regex("\\s+"))
         
         for (word in words) {
             if (word.isEmpty()) continue
@@ -206,6 +210,37 @@ class IndicTransTokenizer(private val context: Context) {
         tokens.add(eosTokenId)
         
         return tokens.toLongArray()
+    }
+    
+    /**
+     * Convert Indic scripts to Devanagari (Script Unification)
+     */
+    private fun unifyScript(text: String): String {
+        val sb = StringBuilder()
+        for (char in text) {
+            val code = char.code
+            val unifiedChar = when (code) {
+                // Tamil (0B80-0BFF) -> Offset 0280
+                in 0x0B80..0x0BFF -> (code - 0x0280).toChar()
+                // Telugu (0C00-0C7F) -> Offset 0300
+                in 0x0C00..0x0C7F -> (code - 0x0300).toChar()
+                // Kannada (0C80-0CFF) -> Offset 0380
+                in 0x0C80..0x0CFF -> (code - 0x0380).toChar()
+                // Malayalam (0D00-0D7F) -> Offset 0400
+                in 0x0D00..0x0D7F -> (code - 0x0400).toChar()
+                // Bengali/Assamese (0980-09FF) -> Offset 0080
+                in 0x0980..0x09FF -> (code - 0x0080).toChar()
+                // Gujarati (0A80-0AFF) -> Offset 0180
+                in 0x0A80..0x0AFF -> (code - 0x0180).toChar()
+                // Oriya (0B00-0B7F) -> Offset 0200
+                in 0x0B00..0x0B7F -> (code - 0x0200).toChar()
+                // Gurmukhi (0A00-0A7F) -> Offset 0100
+                in 0x0A00..0x0A7F -> (code - 0x0100).toChar()
+                else -> char
+            }
+            sb.append(unifiedChar)
+        }
+        return sb.toString()
     }
     
     /**
